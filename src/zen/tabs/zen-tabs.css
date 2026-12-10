@@ -51,6 +51,92 @@
   }
 }
 
+@media (-moz-platform: macos) and -moz-pref('zen.widget.macos.fullscreen-titlebar-row') {
+  /* macOS native fullscreen: while macOS slides down its titlebar strip, show
+     the top bar the same way hovering the top edge does in a window, so the
+     bookmarks sit next to the window buttons. Both directions start with
+     macOS's slide instead of after the hover delay. */
+  :root[macOSNativeFullscreen] {
+    /* Same height as the single-toolbar top bar. */
+    --zen-macos-titlebar-row-height: 34px;
+  }
+
+  /* Hovering near the top edge opens Zen's top bar in a window. In
+     fullscreen, only open it with the macOS strip, so it never shows up
+     before the menubar and window buttons and then shifts. */
+  :root[macOSNativeFullscreen][zen-single-toolbar='true']:not([zen-macos-titlebar-revealed], [inDOMFullscreen='true'], [customizing]) {
+    & #zen-appcontent-navbar-wrapper[zen-has-hover] {
+      height: var(--zen-element-separation) !important;
+      opacity: 0 !important;
+
+      & #zen-appcontent-navbar-container {
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
+    }
+
+    & #tabbrowser-tabpanels[has-toolbar-hovered] .browserSidebarContainer:is(.deck-selected, [zen-split='true']) .browserContainer {
+      margin-top: 0 !important;
+    }
+  }
+
+  :root[macOSNativeFullscreen][zen-single-toolbar='true']:not([inDOMFullscreen='true'], [customizing]) #zen-appcontent-navbar-wrapper {
+    /* Zen only animates the top bar when bookmarks are shown; animate it
+       always here, so it stays in step with the page margin below. */
+    transition: height var(--zen-hidden-toolbar-transition), opacity var(--zen-hidden-toolbar-transition) !important;
+    transition-delay: 0s !important;
+  }
+
+  :root[macOSNativeFullscreen][zen-macos-titlebar-revealed][zen-single-toolbar='true']:not([inDOMFullscreen='true'], [customizing]) #zen-appcontent-navbar-wrapper {
+    /* The padding (the menubar sliding down above the row, on screens where
+       it autohides) is part of the height, not added to it. */
+    box-sizing: border-box !important;
+    height: calc(var(--zen-macos-titlebar-row-height) + var(--zen-macos-menubar-offset, 0px)) !important;
+    padding-top: var(--zen-macos-menubar-offset, 0px);
+    opacity: 1 !important;
+
+    & #zen-appcontent-navbar-container {
+      opacity: 1 !important;
+      pointer-events: auto !important;
+    }
+
+    & #PersonalToolbar {
+      padding-inline-start: var(--zen-macos-titlebar-inset, 0px) !important;
+    }
+  }
+
+  /* Compact mode's floating sidebar (it peeks out when the cursor reaches the
+     window buttons at the left edge) starts below the row. */
+  :root[macOSNativeFullscreen][zen-macos-titlebar-revealed][zen-compact-mode='true'][zen-single-toolbar='true']:not([inDOMFullscreen='true'], [customizing]) #navigator-toolbox:not([animate='true']) {
+    top: calc(var(--zen-compact-float) / 2 + var(--zen-macos-titlebar-row-height) + var(--zen-macos-menubar-offset, 0px)) !important;
+    height: calc(100% - var(--zen-compact-float) - var(--zen-macos-titlebar-row-height) - var(--zen-macos-menubar-offset, 0px)) !important;
+  }
+
+  /* Like hovering the top bar, keep the page where it is: the row grows in
+     the layout and the page is pulled up by the same amount (see
+     zen-browser-container.css), with no delay so both move together. */
+  @media not -moz-pref('zen.view.shift-down-site-on-hover') {
+    :root[macOSNativeFullscreen][zen-single-toolbar='true']:not([inDOMFullscreen='true'], [customizing]) .browserSidebarContainer:is(.deck-selected, [zen-split='true']) .browserContainer {
+      transition-delay: 0s !important;
+    }
+
+    :root[macOSNativeFullscreen][zen-macos-titlebar-revealed][zen-single-toolbar='true']:not([inDOMFullscreen='true'], [customizing]) .browserSidebarContainer:is(.deck-selected, [zen-split='true']) .browserContainer {
+      margin-top: calc(-1 * (var(--zen-macos-titlebar-row-height) + var(--zen-macos-menubar-offset, 0px)) + var(--zen-element-separation)) !important;
+    }
+  }
+
+  /* The row runs across the whole window: the sidebar starts below it and
+     gets shorter, so its bottom buttons stay on screen. Compact mode's
+     sidebar floats, so it is left alone. */
+  :root[macOSNativeFullscreen][zen-single-toolbar='true']:not([inDOMFullscreen='true'], [customizing], [zen-compact-mode='true']) #navigator-toolbox {
+    transition: margin-top var(--zen-hidden-toolbar-transition);
+  }
+
+  :root[macOSNativeFullscreen][zen-macos-titlebar-revealed][zen-single-toolbar='true']:not([inDOMFullscreen='true'], [customizing], [zen-compact-mode='true']) #navigator-toolbox {
+    margin-top: calc(var(--zen-macos-titlebar-row-height) + var(--zen-macos-menubar-offset, 0px)) !important;
+  }
+}
+
 
 /* ==========================================================================
   Very Special Occasions - Complex Layout Fixes

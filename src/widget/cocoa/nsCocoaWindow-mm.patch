@@ -1,8 +1,16 @@
 diff --git a/widget/cocoa/nsCocoaWindow.mm b/widget/cocoa/nsCocoaWindow.mm
-index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56cd765aa1f 100644
+index 244a680ece5b49845ed74ab3d871b5c20cff1e3e..311840e88d6467a54f7ddcaed0b732bd31867560 100644
 --- a/widget/cocoa/nsCocoaWindow.mm
 +++ b/widget/cocoa/nsCocoaWindow.mm
-@@ -89,9 +89,13 @@
+@@ -75,6 +75,7 @@
+ #include "gfxPlatform.h"
+ #include "qcms.h"
+ 
++#import <objc/runtime.h>
+ #include <algorithm>
+ #include "mozilla/AutoRestore.h"
+ #include "mozilla/BasicEvents.h"
+@@ -91,9 +92,13 @@
  #include "mozilla/StaticPrefs_mozilla.h"
  #include "mozilla/StaticPrefs_ui.h"
  #include "mozilla/StaticPrefs_widget.h"
@@ -16,7 +24,7 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
  #include "mozilla/widget/Screen.h"
  
  #ifdef ACCESSIBILITY
-@@ -1441,6 +1445,131 @@ - (NSRect)_opaqueRectForWindowMoveWhenInTitlebar {
+@@ -1470,6 +1475,131 @@ - (NSRect)_opaqueRectForWindowMoveWhenInTitlebar {
  }
  @end
  
@@ -148,7 +156,7 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
  void nsCocoaWindow::UpdateWindowDraggingRegion(
      const LayoutDeviceIntRegion& aRegion) {
    // mChildView returns YES from mouseDownCanMoveWindow, so we need to put
-@@ -4018,7 +4147,9 @@ - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+@@ -4058,7 +4188,9 @@ - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
  // NSDraggingDestination
  - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
    MOZ_LOG(sCocoaLog, LogLevel::Info, ("ChildView draggingUpdated: entered\n"));
@@ -159,7 +167,7 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
  }
  
  // NSDraggingDestination
-@@ -4034,6 +4165,9 @@ - (void)draggingExited:(id<NSDraggingInfo>)sender {
+@@ -4074,6 +4206,9 @@ - (void)draggingExited:(id<NSDraggingInfo>)sender {
  - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
    nsAutoRetainCocoaObject kungFuDeathGrip(self);
    BOOL handled = [self doDragAction:eDrop sender:sender] != NSDragOperationNone;
@@ -169,7 +177,7 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
    NS_IF_RELEASE(mDragService);
    return handled;
  }
-@@ -5090,6 +5224,10 @@ - (BOOL)wantsBestResolutionOpenGLSurface {
+@@ -5130,6 +5265,10 @@ - (BOOL)wantsBestResolutionOpenGLSurface {
  nsCocoaWindow::~nsCocoaWindow() {
    NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
  
@@ -180,7 +188,50 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
    RemoveAllChildren();
    if (mWindow && mWindowMadeHere) {
      CancelAllTransitions();
-@@ -5782,7 +5920,9 @@ static void SyncPopoverBounds(NSPopover* aPopover,
+@@ -5421,19 +5560,20 @@ static unsigned int WindowMaskForBorderStyle(BorderStyle aBorderStyle) {
+         mWindow.collectionBehavior | NSWindowCollectionBehaviorCanJoinAllSpaces;
+   }
+ 
+-  // Let the Picture-in-Picture player float above other applications'
++  // Let a window that opted in with SetFloatsOverFullscreenApplications(), such
++  // as the Picture-in-Picture player, float above other applications'
+   // native-fullscreen Spaces (bug 1688932). Two things are load-bearing: the
+   // window must carry NSWindowStyleMaskNonactivatingPanel, which BaseWindow
+   // keeps by overriding +_validateStyleMask:, and it must not carry
+   // FullScreenPrimary (handled below). The window level is irrelevant; the
+   // NSFloatingWindowLevel set above is sufficient.
+-  if (mPiPType == PiPType::MediaPiP) {
++  if (FloatsOverFullscreenApplications()) {
+     mWindow.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+     // A window is assigned to a Space when it is first ordered in, and only a
+     // FullScreenAuxiliary window may be placed on another application's
+-    // fullscreen Space. The titled-window block below sets this too, but the
+-    // player is recreated without a titlebar for emulated fullscreen
+-    // (HideWindowChrome) and would otherwise land on a regular Space.
++    // fullscreen Space. The titled-window block below sets this too, but a
++    // floating window recreated without a titlebar for emulated fullscreen
++    // (HideWindowChrome) would otherwise land on a regular Space.
+     mWindow.collectionBehavior |=
+         NSWindowCollectionBehaviorFullScreenAuxiliary |
+         NSWindowCollectionBehaviorFullScreenDisallowsTiling;
+@@ -5459,11 +5599,12 @@ static unsigned int WindowMaskForBorderStyle(BorderStyle aBorderStyle) {
+   if ((mWindowType == WindowType::TopLevel ||
+        mWindowType == WindowType::Dialog) &&
+       (features & NSWindowStyleMaskTitled)) {
+-    // A non-activating player must stay Auxiliary: FullScreenPrimary would
+-    // stop it from being shown on another application's fullscreen Space.
+-    const bool pipOverFullScreen = mPiPType == PiPType::MediaPiP;
++    // A non-activating floating window must stay Auxiliary: FullScreenPrimary
++    // would stop it from being shown on another application's fullscreen
++    // Space.
+     NSWindowCollectionBehavior fsBehavior =
+-        ((features & NSWindowStyleMaskResizable) && !pipOverFullScreen)
++        ((features & NSWindowStyleMaskResizable) &&
++         !FloatsOverFullscreenApplications())
+             ? (NSWindowCollectionBehaviorFullScreenPrimary |
+                NSWindowCollectionBehaviorFullScreenAllowsTiling)
+             : (NSWindowCollectionBehaviorFullScreenAuxiliary |
+@@ -5822,7 +5963,9 @@ static void SyncPopoverBounds(NSPopover* aPopover,
      } else {
        NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
        EnsureFrameIsOnScreen();
@@ -191,7 +242,7 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
            [mWindow respondsToSelector:@selector(setAnimationBehavior:)]) {
          NSWindowAnimationBehavior behavior;
          if (mIsAnimationSuppressed) {
-@@ -5792,6 +5932,10 @@ static void SyncPopoverBounds(NSPopover* aPopover,
+@@ -5832,6 +5975,10 @@ static void SyncPopoverBounds(NSPopover* aPopover,
              case nsIWidget::eDocumentWindowAnimation:
                behavior = NSWindowAnimationBehaviorDocumentWindow;
                break;
@@ -202,7 +253,15 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
              default:
                MOZ_FALLTHROUGH_ASSERT("unexpected mAnimationType value");
              case nsIWidget::eGenericWindowAnimation:
-@@ -6139,6 +6283,19 @@ static CGSRemoveWindowsFromSpacesFunc GetCGSRemoveWindowsFromSpacesFunc() {
+@@ -5943,7 +6090,6 @@ static void SyncPopoverBounds(NSPopover* aPopover,
+   nsMenuPopupFrame* popupFrame = GetPopupFrame();
+   return [mWindow isKindOfClass:[PopupWindow class]] &&
+          [(PopupWindow*)mWindow usePopover] && popupFrame &&
+-         popupFrame->ShouldFollowAnchor() &&
+          !popupFrame->PopupElement().GetBoolAttr(nsGkAtoms::nonnative);
+ }
+ 
+@@ -6179,6 +6325,19 @@ static CGSRemoveWindowsFromSpacesFunc GetCGSRemoveWindowsFromSpacesFunc() {
    return func;
  }
  
@@ -222,7 +281,245 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
  void nsCocoaWindow::GetWorkspaceID(nsAString& workspaceID) {
    workspaceID.Truncate();
    int32_t sid = GetWorkspaceID();
-@@ -8233,6 +8390,9 @@ - (void)windowDidDeminiaturize:(NSNotification*)aNotification {
+@@ -6536,12 +6695,13 @@ static bool AlwaysUsesNativeFullScreen() {
+   DispatchOcclusionEvent();
+ 
+   bool restoreKeyToPlayer = false;
+-  // The player only borrows FullScreenPrimary while it is in its own
++  // A window that floats over other applications' fullscreen Spaces, such as
++  // the player, only borrows FullScreenPrimary while it is in its own
+   // fullscreen (see DoMakeFullScreen). Now that it is windowed again, give
+   // Auxiliary back, so it is composited onto another application's fullscreen
+   // Space rather than being hidden behind it. This is also the path taken when
+   // AppKit refused the transition, so the borrow cannot outlive a failure.
+-  if (!aFullscreen && mPiPType == PiPType::MediaPiP &&
++  if (!aFullscreen && FloatsOverFullscreenApplications() &&
+       GetSupportsNativeFullscreen()) {
+     SetSupportsNativeFullscreen(false);
+     restoreKeyToPlayer = true;
+@@ -6665,8 +6825,8 @@ static bool AlwaysUsesNativeFullScreen() {
+   // keeps taking the native path and getting a Space of its own.
+   // CocoaWindowDidEnterFullscreen() gives Auxiliary back when it returns to
+   // windowed, including when AppKit refuses the transition.
+-  if (aFullScreen && aUseSystemTransition && mPiPType == PiPType::MediaPiP &&
+-      !GetSupportsNativeFullscreen()) {
++  if (aFullScreen && aUseSystemTransition &&
++      FloatsOverFullscreenApplications() && !GetSupportsNativeFullscreen()) {
+     SetSupportsNativeFullscreen(true);
+   }
+ 
+@@ -7257,6 +7417,27 @@ static nsSizeMode GetWindowSizeMode(NSWindow* aWindow, bool aFullScreen) {
+   return nsSizeMode_Normal;
+ }
+ 
++// The tiling state lives in a private NSWindow ivar "_tilingStateController"
++// (an _NSWMWindowTilingStateController). That controller's -tilingState returns
++// a non-nil _WMWindowTilingState only while the window is tiled by the system
++// window manager. None of this is public API, so it is all guarded and degrades
++// to false if the internals ever change.
++static bool WindowIsTiled(NSWindow* aWindow) {
++  if (!aWindow) {
++    return false;
++  }
++  static Ivar sControllerIvar =
++      class_getInstanceVariable([NSWindow class], "_tilingStateController");
++  if (!sControllerIvar) {
++    return false;
++  }
++  id controller = object_getIvar(aWindow, sControllerIvar);
++  if (![controller respondsToSelector:@selector(tilingState)]) {
++    return false;
++  }
++  return [controller performSelector:@selector(tilingState)] != nil;
++}
++
+ void nsCocoaWindow::ReportMoveEvent() {
+   NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+ 
+@@ -7270,6 +7451,7 @@ static nsSizeMode GetWindowSizeMode(NSWindow* aWindow, bool aFullScreen) {
+   mInReportMoveEvent = true;
+ 
+   UpdateBounds();
++  SetIsTiled(WindowIsTiled(mWindow));
+ 
+   // The zoomed state can change when we're moving, in which case we need to
+   // update our internal mSizeMode. This can happen either if we're maximized
+@@ -7381,6 +7563,7 @@ static bool IsOcclusionTrackingDisabledByEnv() {
+   NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
+ 
+   UpdateBounds();
++  SetIsTiled(WindowIsTiled(mWindow));
+   LayoutDeviceIntRect innerBounds = GetClientBounds();
+   if (mWidgetListener) {
+     mWidgetListener->WindowResized(this, innerBounds.Size());
+@@ -7721,6 +7904,27 @@ static inline CGAffineTransform GfxMatrixToCGAffineTransform(
+   NS_OBJC_END_TRY_IGNORE_BLOCK;
+ }
+ 
++void nsCocoaWindow::SetFloatsOverFullscreenApplications(bool aFloats) {
++  NS_OBJC_BEGIN_TRY_IGNORE_BLOCK;
++
++  if (!mWindow) {
++    return;
++  }
++
++  mFloatsOverFullscreenApplications = aFloats;
++  if (!aFloats) {
++    mWindow.styleMask &= ~NSWindowStyleMaskNonactivatingPanel;
++    return;
++  }
++
++  mWindow.styleMask |= NSWindowStyleMaskNonactivatingPanel;
++  if (!mInFullScreenMode) {
++    SetSupportsNativeFullscreen(false);
++  }
++
++  NS_OBJC_END_TRY_IGNORE_BLOCK;
++}
++
+ void nsCocoaWindow::SetPreventAppSwitching(bool aShouldPreventAppSwitching) {
+   mShouldPreventAppSwitching = aShouldPreventAppSwitching;
+ }
+@@ -7815,6 +8019,119 @@ static inline CGAffineTransform GfxMatrixToCGAffineTransform(
+   return window.forget();
+ }
+ 
++// In native fullscreen, Zen draws its own top bar in the row that macOS slides
++// down with the window buttons. That titlebar strip lives in a separate
++// window above ours, so we make it transparent and pass its clicks through.
++@interface ToolbarWindow (ZenFullscreenTitlebar)
++- (NSWindow*)zenFullscreenTitlebarWindow;
++- (void)zenMakeFullscreenTitlebarTransparent;
++@end
++
++static bool ZenFullscreenTitlebarRowEnabled() {
++  return Preferences::GetBool("zen.widget.macos.fullscreen-titlebar-row",
++                              true);
++}
++
++static id sZenFullscreenTitlebarMonitor = nil;
++static NSWindow* sZenForwardedMouseTarget = nil;
++
++static ToolbarWindow* ZenToolbarWindowForFullscreenTitlebar(
++    NSWindow* aTitlebarWindow) {
++  for (NSWindow* window in NSApp.windows) {
++    if ([window isKindOfClass:[ToolbarWindow class]] &&
++        [(ToolbarWindow*)window zenFullscreenTitlebarWindow] ==
++            aTitlebarWindow) {
++      return (ToolbarWindow*)window;
++    }
++  }
++  return nil;
++}
++
++static bool ZenIsOverWindowButton(NSWindow* aWindow, NSPoint aScreenPoint) {
++  for (NSWindowButton type :
++       {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
++    NSButton* button = [aWindow standardWindowButton:type];
++    if (!button.window || button.hidden) {
++      continue;
++    }
++    NSRect rect = [button.window
++        convertRectToScreen:[button convertRect:button.bounds toView:nil]];
++    if (NSPointInRect(aScreenPoint, NSInsetRect(rect, -4, -4))) {
++      return true;
++    }
++  }
++  return false;
++}
++
++static NSEvent* ZenForwardFullscreenTitlebarEvent(NSEvent* aEvent) {
++  NSWindow* source = aEvent.window;
++  if (!source || [source isKindOfClass:[ToolbarWindow class]]) {
++    return aEvent;
++  }
++  NSEventType type = aEvent.type;
++  bool isDown = type == NSEventTypeLeftMouseDown ||
++                type == NSEventTypeRightMouseDown ||
++                type == NSEventTypeOtherMouseDown;
++  bool isUp = type == NSEventTypeLeftMouseUp ||
++              type == NSEventTypeRightMouseUp ||
++              type == NSEventTypeOtherMouseUp;
++  bool isMoved = type == NSEventTypeMouseMoved;
++  NSPoint screenPoint = [source convertPointToScreen:aEvent.locationInWindow];
++
++  NSWindow* target = nil;
++  if (isDown || isMoved) {
++    target = ZenToolbarWindowForFullscreenTitlebar(source);
++    if (!target || !(target.styleMask & NSWindowStyleMaskFullScreen) ||
++        !ZenFullscreenTitlebarRowEnabled() ||
++        ZenIsOverWindowButton(target, screenPoint)) {
++      return aEvent;
++    }
++    if (isDown) {
++      sZenForwardedMouseTarget = target;
++    }
++  } else {
++    target = sZenForwardedMouseTarget;
++    if (!target) {
++      return aEvent;
++    }
++    if (isUp) {
++      sZenForwardedMouseTarget = nil;
++    }
++  }
++
++  NSEvent* forwarded =
++      [NSEvent mouseEventWithType:type
++                         location:[target convertPointFromScreen:screenPoint]
++                    modifierFlags:aEvent.modifierFlags
++                        timestamp:aEvent.timestamp
++                     windowNumber:target.windowNumber
++                          context:nil
++                      eventNumber:aEvent.eventNumber
++                       clickCount:aEvent.clickCount
++                         pressure:aEvent.pressure];
++  [target sendEvent:forwarded];
++  // The titlebar strip still needs mouse moves to stay revealed.
++  return isMoved ? aEvent : nil;
++}
++
++static void ZenEnsureFullscreenTitlebarMonitor() {
++  if (sZenFullscreenTitlebarMonitor) {
++    return;
++  }
++  NSEventMask mask =
++      NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
++      NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDown |
++      NSEventMaskRightMouseUp | NSEventMaskRightMouseDragged |
++      NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp |
++      NSEventMaskOtherMouseDragged | NSEventMaskMouseMoved;
++  sZenFullscreenTitlebarMonitor = [[NSEvent
++      addLocalMonitorForEventsMatchingMask:mask
++                                   handler:^NSEvent*(NSEvent* aEvent) {
++                                     return ZenForwardFullscreenTitlebarEvent(
++                                         aEvent);
++                                   }] retain];
++}
++
+ @implementation WindowDelegate
+ 
+ // We try to find a gecko menu bar to paint. If one does not exist, just paint
+@@ -8091,11 +8408,16 @@ - (void)windowDidEnterFullScreen:(NSNotification*)notification {
+   if ([frameView respondsToSelector:@selector(titlebarContainerView)]) {
+     titlebarContainerView = [frameView titlebarContainerView];
+   }
++  BOOL zenTitlebarRow = ZenFullscreenTitlebarRowEnabled() &&
++                        [window isKindOfClass:[ToolbarWindow class]];
+   if ([titlebarView respondsToSelector:@selector(setTransparent:)]) {
+-    [titlebarView setTransparent:NO];
++    [titlebarView setTransparent:zenTitlebarRow];
+   }
+   if ([titlebarContainerView respondsToSelector:@selector(setTransparent:)]) {
+-    [titlebarContainerView setTransparent:NO];
++    [titlebarContainerView setTransparent:zenTitlebarRow];
++  }
++  if (zenTitlebarRow) {
++    ZenEnsureFullscreenTitlebarMonitor();
+   }
+ 
+   if (@available(macOS 11.0, *)) {
+@@ -8291,6 +8613,9 @@ - (void)windowDidDeminiaturize:(NSNotification*)aNotification {
  }
  
  - (BOOL)windowShouldZoom:(NSWindow*)window toFrame:(NSRect)proposedFrame {
@@ -232,7 +529,18 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
    if (!mHasEverBeenZoomed && window.isZoomed) {
      return NO;  // See bug 429954.
    }
-@@ -8373,6 +8533,17 @@ + (NSUInteger)_validateStyleMask:(NSUInteger)aStyleMask {
+@@ -8420,7 +8745,9 @@ @implementation BaseWindow
+ // application's fullscreen Space without activating Firefox: the window server
+ // gates that on the bit and on FullScreenAuxiliary, never on the class
+ // (bug 1688932). Keep the bit and let AppKit validate the rest of the mask.
+-// Only the player ever asks for it, so this is safe for every BaseWindow.
++// Only the player and windows that opted in with
++// SetFloatsOverFullscreenApplications() ever ask for it, so this is safe for
++// every BaseWindow.
+ + (NSUInteger)_validateStyleMask:(NSUInteger)aStyleMask {
+   if (![NSWindow respondsToSelector:@selector(_validateStyleMask:)]) {
+     // A future macOS without this method: AppKit strips the bit again and the
+@@ -8431,6 +8758,17 @@ + (NSUInteger)_validateStyleMask:(NSUInteger)aStyleMask {
    return [super _validateStyleMask:(aStyleMask & ~keep)] | keep;
  }
  
@@ -250,3 +558,72 @@ index a12d7ac38124cc6f1df06e30434ef9bfe1848e06..8c6a1d0b26be68ca1db9e3662fd5c56c
  // The Picture-in-Picture player is non-activating so that it can float over
  // another application's fullscreen Space (bug 1688932). A click into it should
  // still activate the application like a click into any other window, so that
+@@ -9170,6 +9508,9 @@ - (void)updateTitlebarShownAmount:(CGFloat)aShownAmount {
+   if (menuBarHeight > 0.0f) {
+     mMenuBarHeight = menuBarHeight;
+   }
++  if (aShownAmount > 0.0f && ZenFullscreenTitlebarRowEnabled()) {
++    [self zenMakeFullscreenTitlebarTransparent];
++  }
+   if ([[self delegate] isKindOfClass:[WindowDelegate class]]) {
+     WindowDelegate* windowDelegate = (WindowDelegate*)[self delegate];
+     nsCocoaWindow* geckoWindow = [windowDelegate geckoWidget];
+@@ -9270,6 +9611,42 @@ - (void)sendEvent:(NSEvent*)anEvent {
+ 
+ @end
+ 
++@implementation ToolbarWindow (ZenFullscreenTitlebar)
++
++- (NSWindow*)zenFullscreenTitlebarWindow {
++  NSWindow* window = mFullscreenTitlebarTracker.view.window;
++  return window == self ? nil : window;
++}
++
++- (void)zenMakeFullscreenTitlebarTransparent {
++  NSWindow* titlebarWindow = [self zenFullscreenTitlebarWindow];
++  if (!titlebarWindow) {
++    return;
++  }
++  // A fully clear background makes AppKit fall back to the default window
++  // background color, so use an almost clear one.
++  if (titlebarWindow.backgroundColor.alphaComponent < 0.003) {
++    titlebarWindow.backgroundColor = [NSColor colorWithWhite:0 alpha:0.004];
++  }
++  Class backgroundClass = NSClassFromString(@"NSTitlebarBackgroundView");
++  if (!backgroundClass) {
++    return;
++  }
++  NSMutableArray<NSView*>* views = [NSMutableArray
++      arrayWithObject:titlebarWindow.contentView.superview ?: titlebarWindow.contentView];
++  while (views.count) {
++    NSView* view = views.lastObject;
++    [views removeLastObject];
++    if ([view isKindOfClass:backgroundClass]) {
++      view.hidden = YES;
++      continue;
++    }
++    [views addObjectsFromArray:view.subviews];
++  }
++}
++
++@end
++
+ @implementation PopupWindow
+ 
+ - (id)initWithContentRect:(NSRect)contentRect
+@@ -9411,6 +9788,15 @@ - (void)showPopoverRelativeToRect:(NSRect)positioningRect
+     return;
+   }
+ 
++  if (!positioningRect.size.width && !positioningRect.size.height &&
++      mLastPopoverRect.size.width && mLastPopoverRect.size.height) {
++    // Sometimes, specially when downloading addons from unofficial sources,
++    // the popover is shown in a very fast motion and the positioningRect is
++    // empty.
++    positioningRect = mLastPopoverRect;
++  }
++  mLastPopoverRect = positioningRect;
++
+   // Close existing popover if it's already shown
+   if (mPopover.shown) {
+     [mPopover close];

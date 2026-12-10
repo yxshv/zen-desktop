@@ -35,3 +35,9 @@
 - name: zen.widget.macos.override-system-swipe-gestures
   value: true
   condition: "defined(XP_MACOSX)"
+
+# In native fullscreen, show Zen's top bar in the titlebar row macOS slides
+# down with the window buttons, instead of an empty strip covering it.
+- name: zen.widget.macos.fullscreen-titlebar-row
+  value: true
+  condition: "defined(XP_MACOSX)"

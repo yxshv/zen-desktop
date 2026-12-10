@@ -13,6 +13,7 @@ const SPRING_SETTLE_DISTANCE = 0.01;
 const FLOATING_URLBAR_MIN_HEIGHT = 333;
 const FLOATING_URLBAR_MAX_WIDTH = 750;
 
+
 // Panels shown as native NSPopovers on macOS, which clip instead of scroll.
 const NATIVE_POPOVER_PANELS = [
   "appMenu-popup",
@@ -86,6 +87,15 @@ class nsZenUIManager {
     document
       .getElementById("PersonalToolbar")
       .setAttribute("fullscreentoolbar", "true");
+
+    if (
+      Services.prefs.getBoolPref(
+        "zen.widget.macos.fullscreen-titlebar-row",
+        false
+      )
+    ) {
+      this.#macFullscreenTitlebar = new nsZenMacFullscreenTitlebar(window);
+    }
   }
 
   handleEvent(event) {
@@ -710,6 +720,29 @@ class nsZenUIManager {
     );
   }
 
+  #macFullscreenTitlebar = null;
+
+  /**
+   * In macOS native fullscreen, show the top bar in the titlebar row macOS
+   * slides down, next to the window buttons. The widget code makes that row
+   * transparent and passes its clicks through to us.
+   *
+   * @param {number} shift How far macOS has slid its titlebar, plus the
+   *   menubar when it autohides, into the window, in CSS pixels.
+   */
+  onMacFullscreenTitlebarShift(shift) {
+    if (
+      !Services.prefs.getBoolPref(
+        "zen.widget.macos.fullscreen-titlebar-row",
+        false
+      )
+    ) {
+      return;
+    }
+    this.#macFullscreenTitlebar ??= new nsZenMacFullscreenTitlebar(window);
+    this.#macFullscreenTitlebar.onShift(shift);
+  }
+
   #debloatContextMenus() {
     if (!Services.prefs.getBoolPref("zen.view.context-menu.refresh", false)) {
       return;
@@ -752,6 +785,177 @@ class nsZenUIManager {
         button.removeAttribute("open");
         animateIcon(0);
       }
+    });
+  }
+}
+
+/**
+ * Motion of Zen's top bar in the titlebar row macOS slides down in native
+ * fullscreen. Every value that shapes the motion lives here.
+ */
+// Height of the titlebar strip macOS slides down in native fullscreen, and
+// the space its window buttons take at the start of that strip.
+const MAC_TITLEBAR_HEIGHT = 32;
+const MAC_WINDOW_BUTTONS_WIDTH = 78;
+const MAC_TITLEBAR_DEBUG_PREF = "zen.widget.macos.fullscreen-titlebar-row.debug";
+
+/**
+ * Shows Zen's top bar in the titlebar row macOS slides down in native
+ * fullscreen, next to the window buttons. The bar reveals with Zen's own
+ * top-bar transition, started when macOS starts its slide.
+ */
+class nsZenMacFullscreenTitlebar {
+  #root;
+  #revealed = false;
+  #maxShift = 0;
+
+  constructor(win) {
+    this.window = win;
+    this.#root = win.document.documentElement;
+    this.#watchBarPosition();
+    if (Services.prefs.getBoolPref(MAC_TITLEBAR_DEBUG_PREF, false)) {
+      this.#startDebugLog();
+    }
+  }
+
+  // Opt-in diagnostics: appends what the window looks like after every
+  // relevant change to zen-fullscreen-titlebar.log in the profile folder.
+  #debugLines = [];
+  #debugFlush = null;
+
+  #log(event) {
+    if (!this.#debugFlush) {
+      return;
+    }
+    const win = this.window;
+    const doc = win.document;
+    const rect = id => {
+      const el = doc.getElementById(id);
+      if (!el) {
+        return "none";
+      }
+      const r = el.getBoundingClientRect();
+      const c = win.getComputedStyle(el);
+      return `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)} tr=${c.translate} op=${c.opacity} vis=${c.visibility}`;
+    };
+    const attrs = el => [...el.attributes].map(a => a.name).filter(n => /zen-|hover|show|popup|open|animate|focus|breakout/.test(n)).join(",");
+    this.#debugLines.push(JSON.stringify({
+      t: Math.round(win.performance.now()),
+      event,
+      shift: win.FullScreen?._menubarShift,
+      collapsed: win.FullScreen?._isChromeCollapsed,
+      screen: `${win.screen.left},${win.screen.top} ${win.screen.width}x${win.screen.height}`,
+      window: `${win.mozInnerScreenX},${win.mozInnerScreenY} ${win.innerWidth}x${win.innerHeight}`,
+      root: attrs(doc.documentElement),
+      inset: this.#root.style.getPropertyValue("--zen-macos-titlebar-inset"),
+      offset: this.#root.style.getPropertyValue("--zen-macos-menubar-offset"),
+      bar: rect("zen-appcontent-navbar-wrapper"),
+      barAttrs: attrs(doc.getElementById("zen-appcontent-navbar-wrapper")),
+      sidebar: rect("navigator-toolbox"),
+      sidebarAttrs: attrs(doc.getElementById("navigator-toolbox")),
+      urlbar: rect("urlbar"),
+      urlbarAttrs: attrs(doc.getElementById("urlbar")),
+      urlbarPopover: doc.getElementById("urlbar")?.matches(":popover-open"),
+      page: (() => { const r = win.gBrowser.selectedBrowser.getBoundingClientRect(); return `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`; })(),
+    }));
+    this.#debugFlush();
+  }
+
+  #startDebugLog() {
+    const win = this.window;
+    const path = PathUtils.join(PathUtils.profileDir, "zen-fullscreen-titlebar.log");
+    let timer = null;
+    this.#debugFlush = () => {
+      if (timer) {
+        return;
+      }
+      timer = win.setTimeout(async () => {
+        timer = null;
+        const text = this.#debugLines.join("\n") + "\n";
+        this.#debugLines = [];
+        try {
+          await IOUtils.writeUTF8(path, text, { mode: "appendOrCreate" });
+        } catch (e) {
+          console.error("Zen: could not write the fullscreen titlebar log:", e);
+        }
+      }, 200);
+    };
+    const doc = win.document;
+    const watch = (el, label) => new win.MutationObserver(() => {
+      this.#log(label);
+      win.setTimeout(() => this.#log(label + "+300ms"), 300);
+    }).observe(el, { attributes: true, attributeFilter: ["zen-has-hover", "zen-user-show", "zen-compact-mode", "zen-sidebar-expanded", "zen-macos-titlebar-revealed", "inFullscreen", "macOSNativeFullscreen", "breakout-extend", "open", "focused"] });
+    watch(doc.documentElement, "root");
+    watch(doc.getElementById("navigator-toolbox"), "sidebar");
+    watch(doc.getElementById("zen-appcontent-navbar-wrapper"), "bar");
+    watch(doc.getElementById("urlbar"), "urlbar");
+    this.#log("start");
+  }
+
+  /**
+   * @param {number} shift How far macOS has slid its titlebar, plus the
+   *   menubar when it autohides, into the window, in CSS pixels.
+   */
+  onShift(shift) {
+    const revealed = shift > 0;
+    if (revealed !== this.#revealed) {
+      this.#log(revealed ? "reveal-start" : "hide-end");
+    }
+    if (revealed) {
+      // The strip's bottom edge is at `shift`. Anything above the strip is
+      // the menubar sliding down with it (when it autohides), so the row
+      // sits that far down. Only grows during a reveal, so it is set once
+      // per screen size of the slide, not on every frame.
+      const offset = Math.max(Math.round(shift - MAC_TITLEBAR_HEIGHT), 0);
+      if (offset > this.#maxShift || !this.#revealed) {
+        this.#maxShift = offset;
+        this.#root.style.setProperty(
+          "--zen-macos-menubar-offset",
+          `${offset}px`
+        );
+      }
+    }
+    if (revealed === this.#revealed) {
+      return;
+    }
+    this.#revealed = revealed;
+    if (revealed) {
+      this.#updateInset();
+    }
+    this.#root.toggleAttribute("zen-macos-titlebar-revealed", revealed);
+  }
+
+  // Indent the bar only by as much as it sits under the window buttons. The
+  // bar spans the content area, so it moves whenever the sidebar is opened,
+  // closed or switched to compact mode.
+  #updateInset() {
+    const win = this.window;
+    const bar = win.document.getElementById("zen-appcontent-navbar-wrapper");
+    // The window buttons sit at the window's edge, which is not always the
+    // screen's (another app can share the screen in split view).
+    const barStart = bar.getBoundingClientRect().left;
+    const inset = Math.max(MAC_WINDOW_BUTTONS_WIDTH - barStart, 0);
+    this.#root.style.setProperty("--zen-macos-titlebar-inset", `${inset}px`);
+  }
+
+  #watchBarPosition() {
+    const win = this.window;
+    const doc = win.document;
+    const update = () => {
+      if (this.#revealed) {
+        this.#updateInset();
+      }
+    };
+    new win.ResizeObserver(update).observe(
+      doc.getElementById("zen-appcontent-navbar-wrapper")
+    );
+    new win.MutationObserver(update).observe(doc.documentElement, {
+      attributes: true,
+      attributeFilter: [
+        "zen-compact-mode",
+        "zen-sidebar-expanded",
+        "zen-right-side",
+      ],
     });
   }
 }
